@@ -105,31 +105,37 @@ class Parser {
 	static inline var tokenMin = 0;
 	static inline var tokenMax = 0;
 	#if haxe3
-	var tokens : haxe.ds.GenericStack<Token>;
+	// Array used as an explicit LIFO stack. A linked stack allocated one cell per push; token
+	// push/pop is the busiest operation in the parser, so index into an array instead.
+	var tokens : Array<Token>;
 	#else
 	var tokens : haxe.FastList<Token>;
 	#end
+	var tokenCount : Int;
 
 	#end
+
+	// Binary operator precedence levels, lowest priority last (index == priority value).
+	static var opPriorities : Array<Array<String>> = [
+		["%"],
+		["*", "/"],
+		["+", "-"],
+		["<<", ">>", ">>>"],
+		["|", "&", "^"],
+		["==", "!=", ">", "<", ">=", "<="],
+		["..."],
+		["&&"],
+		["||"],
+		["=","+=","-=","*=","/=","%=","<<=",">>=",">>>=","|=","&=","^=","=>","??" + "="],
+		["->", "??"],
+		["is"]
+	];
+	static var unaryOps : Array<String> = ["!", "++", "--", "~"];
 
 	public function new() {
 		line = 1;
 		opChars = "+*/-=!><&|^%~";
 		identChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_";
-		var priorities = [
-			["%"],
-			["*", "/"],
-			["+", "-"],
-			["<<", ">>", ">>>"],
-			["|", "&", "^"],
-			["==", "!=", ">", "<", ">=", "<="],
-			["..."],
-			["&&"],
-			["||"],
-			["=","+=","-=","*=","/=","%=","<<=",">>=",">>>=","|=","&=","^=","=>","??" + "="],
-			["->", "??"],
-			["is"]
-		];
 		#if haxe3
 		opPriority = new Map();
 		opRightAssoc = new Map();
@@ -137,12 +143,18 @@ class Parser {
 		opPriority = new Hash();
 		opRightAssoc = new Hash();
 		#end
-		for( i in 0...priorities.length )
-			for( x in priorities[i] ) {
+		// Priority levels are listed in `opPriorities` (a static array) so that constructing a Parser
+		// does not allocate one array per priority level. Assignments for a level never override a
+		// lower level, so this yields exactly the same maps as walking the nested literal did.
+		var i = 0;
+		for( level in opPriorities ) {
+			for( x in level ) {
 				opPriority.set(x, i);
 				if( i == 9 ) opRightAssoc.set(x, true);
 			}
-		for( x in ["!", "++", "--", "~"] ) // unary "-" handled in parser directly!
+			i++;
+		}
+		for( x in unaryOps ) // unary "-" handled in parser directly!
 			opPriority.set(x, x == "++" || x == "--" ? -1 : -2);
 	}
 
@@ -169,7 +181,8 @@ class Parser {
 		tokenMax = oldTokenMax = 0;
 		tokens = new List();
 		#elseif haxe3
-		tokens = new haxe.ds.GenericStack<Token>();
+		tokens = [];
+		tokenCount = 0;
 		#else
 		tokens = new haxe.FastList<Token>();
 		#end
@@ -209,7 +222,7 @@ class Parser {
 		tokenMin = oldTokenMin;
 		tokenMax = oldTokenMax;
 		#else
-		tokens.add(tk);
+		tokens[tokenCount++] = tk;
 		#end
 	}
 
@@ -1182,7 +1195,7 @@ class Parser {
 									#if hscriptPos
 									tokens.add({ t : TOp(op.substr(1)), min : tokenMax - op.length - 1, max : tokenMax });
 									#else
-									tokens.add(TOp(op.substr(1)));
+									tokens[tokenCount++] = TOp(op.substr(1));
 									#end
 									break;
 								}
@@ -1601,9 +1614,12 @@ class Parser {
 		return b.toString();
 	}
 
-	function token(?infos : Null<haxe.PosInfos>) {
-		//function ttrace(v:Dynamic, ?infos : Null<haxe.PosInfos>) {
-		//	Sys.print(infos.fileName+":"+infos.lineNumber+": " + Std.string(v));
+	// 	No PosInfos argument: it was only ever consumed by the commented-out `ttrace` calls below,
+	// 	but Haxe's implicit `?infos` made every one of the ~130 `token()` call sites allocate a
+	// 	PosInfos object on each call - pure garbage in the parser's hottest path.
+	function token() {
+		//function ttrace(v:Dynamic) {
+		//	Sys.print(haxe.PosInfos.fileName+":"+haxe.PosInfos.lineNumber+": " + Std.string(v));
 		//	Sys.print("\r\n");
 		//}
 
@@ -1626,8 +1642,8 @@ class Parser {
 
 	function _token() {
 		#else
-		if( !tokens.isEmpty() )
-			return tokens.pop();
+		if( tokenCount > 0 )
+			return tokens[--tokenCount];
 		#end
 		var char;
 		if( this.char < 0 )
@@ -1837,28 +1853,28 @@ class Parser {
 			case '@'.code:
 				char = readChar();
 				if( idents[char] || char == ':'.code ) {
-					var id = String.fromCharCode(char);
+					// Slice the identifier once instead of appending per character.
+					var start = readPos - 1;
 					while( true ) {
 						char = readChar();
 						if( !idents[char] ) {
 							this.char = char;
-							return TMeta(id);
+							return TMeta(input.substring(start, readPos - 1));
 						}
-						id += String.fromCharCode(char);
 					}
 				}
 				invalidChar(char);
 			case '#'.code:
 				char = readChar();
 				if( idents[char] ) {
-					var id = String.fromCharCode(char);
+					// Slice the identifier once instead of appending per character.
+					var start = readPos - 1;
 					while( true ) {
 						char = readChar();
 						if( !idents[char] ) {
 							this.char = char;
-							return preprocess(id);
+							return preprocess(input.substring(start, readPos - 1));
 						}
-						id += String.fromCharCode(char);
 					}
 				}
 				invalidChar(char);
@@ -1883,16 +1899,17 @@ class Parser {
 					}
 				}
 				if( idents[char] ) {
-					var id = String.fromCharCode(char);
+					// Slice the identifier once instead of appending per character.
+					var start = readPos - 1;
 					while( true ) {
 						char = readChar();
 						if( StringTools.isEof(char) ) char = 0;
 						if( !idents[char] ) {
 							this.char = char;
+							var id = input.substring(start, readPos - 1);
 							if(id == "is") return TOp("is");
 							return TId(id);
 						}
-						id += String.fromCharCode(char);
 					}
 				}
 				invalidChar(char);
