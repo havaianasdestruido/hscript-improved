@@ -49,19 +49,23 @@ class Interp {
 		if (v == null) {
 			__instanceFields = [];
 			__instanceFieldsMap = null;
+			__instanceFieldNames = null;
 			__scriptObjectClassName = null;
 			__scriptObjectIsObject = false;
 		} else {
 			var c = Type.getClass(v);
 			__instanceFields = Type.getInstanceFields(c);
 			var m = new Map();
+			var names = new Map();
 			__scriptObjectClassName = Type.getClassName(c);
 			for (f in __instanceFields) {
+				names.set(f, true);
 				m.set(f, true);
 				m.set("get_" + f, true);
 				m.set("set_" + f, true);
 			}
 			__instanceFieldsMap = m;
+			__instanceFieldNames = names;
 			__scriptObjectIsObject = Type.typeof(v) == TObject;
 		}
 		return scriptObject = v;
@@ -104,6 +108,9 @@ class Interp {
 
 	var __instanceFields:Array<String> = [];
 	var __instanceFieldsMap:Map<String,Bool>;
+	// Contains exactly the names in __instanceFields (no get_/set_ variants), so lookups against
+	// it are equivalent to the O(#fields) Array.contains checks it replaces.
+	var __instanceFieldNames:Map<String,Bool>;
 	var __scriptObjectClassName:String;
 	var __scriptObjectIsObject:Bool;
 	#if hscriptPos
@@ -241,14 +248,14 @@ class Interp {
 							Reflect.setField(scriptObject, id, v);
 						} else {
 							if (isBypassAccessor) {
-								if (__instanceFields.contains(id)) {
+								if (hasInstanceField(id)) {
 									Reflect.setField(scriptObject, id, v);
 									return v;
 								}
 							}
-							if (__instanceFields.contains(id)) {
+							if (hasInstanceField(id)) {
 								Reflect.setProperty(scriptObject, id, v);
-							} else if (__instanceFields.contains('set_$id')) { // setter
+							} else if (hasInstanceField('set_$id')) { // setter
 								Reflect.getProperty(scriptObject, 'set_$id')(v);
 							} else {
 								setVar(id, v);
@@ -295,9 +302,9 @@ class Interp {
 				var l = locals.get(id);
 				v = fop(expr(e1), expr(e2));
 				if (l == null) {
-					if (__instanceFields.contains(id)) {
+					if (hasInstanceField(id)) {
 						Reflect.setProperty(scriptObject, id, v);
-					} else if (__instanceFields.contains('set_$id')) { // setter
+					} else if (hasInstanceField('set_$id')) { // setter
 						Reflect.getProperty(scriptObject, 'set_$id')(v);
 					} else {
 						setVar(id, v);
@@ -459,6 +466,11 @@ class Interp {
 		#else
 		throw e;
 		#end
+	}
+
+	// O(1) replacement for `__instanceFields.contains(name)` on the script-object write path.
+	inline function hasInstanceField(name:String):Bool {
+		return __instanceFieldNames != null && __instanceFieldNames.exists(name);
 	}
 
 	public function resolve(id:String, doException:Bool = true):Dynamic {

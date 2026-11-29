@@ -165,6 +165,47 @@ class TestHScript extends TestCase {
 		assertScript('var newMap = [{a:"a"}=>"foo", objKey=>"bar"]; newMap[objKey];', 'bar', vars);
 	}
 
+	function testParserLexing():Void {
+		// Identifiers are now sliced in one go instead of being built char by char.
+		assertScript("var aVeryLongIdentifierName = 1; aVeryLongIdentifierName", 1);
+		assertScript("var a1_B2 = 7; a1_B2 + a1_B2", 14);
+		assertScript("var up = 2; var down = 3; up * down", 6);
+		assertScript("var isl = 1; var iss = 2; var ism = 3; isl + iss + ism", 6);
+		// "is" still lexes as an operator and never as an identifier: EIdent("is") is unreachable,
+		// so `var is = 1;` fails to parse instead of silently binding a variable.
+		var threw = false;
+		try new hscript.Parser().parseString("var is = 1;") catch (e:Dynamic) threw = true;
+		assertTrue(threw);
+		// Operator scanning still splits multi-char operators correctly.
+		assertScript("var a = 1; a += 2; a <<= 3; a >>= 1; a", 12);
+		assertScript("var a = 8; a >>> 2", 2);
+		assertScript("var a = 1; var b = 2; a + b * 2 - 1", 4);
+	}
+
+	function testScriptObjectFields():Void {
+		// Writes to scriptObject fields go through the precomputed field-name map now.
+		var obj = new ScriptObjectFixture();
+		var p = new hscript.Parser();
+		var interp = new hscript.Interp();
+		interp.scriptObject = obj;
+
+		interp.execute(p.parseString("count = 41; count += 1;"));
+		assertEquals(42, obj.count);
+
+		// A declared getter/setter pair is still routed through the setter.
+		interp.execute(p.parseString("prop = 5;"));
+		assertEquals(50, obj.prop);
+
+		// Names that are not real fields fall back to plain variables.
+		interp.execute(p.parseString("notAField = 3;"));
+		assertEquals(3, interp.variables.get("notAField"));
+
+		// Clearing the script object must not leave stale field lookups behind.
+		interp.scriptObject = null;
+		interp.execute(p.parseString("count = 1;"));
+		assertEquals(42, obj.count);
+	}
+
 	static function main() {
 		#if ((haxe_ver < 4) && php)
 		// uncaught exception: The each() function is deprecated. This message will be suppressed on further calls (errno: 8192)
@@ -187,3 +228,17 @@ class TestHScript extends TestCase {
 	}
 
 }
+
+#if !macro
+class ScriptObjectFixture {
+	public var count:Int = 0;
+	public var prop(default, set):Int = 0;
+
+	public function new() {}
+
+	function set_prop(v:Int):Int {
+		prop = v * 10;
+		return v;
+	}
+}
+#end
